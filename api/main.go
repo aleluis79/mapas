@@ -6,34 +6,9 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"sync"
+
+	"example/mapas/database"
 )
-
-type Node struct {
-	ID    string  `json:"id"`
-	Label string  `json:"label"`
-	Lat   float64 `json:"lat"`
-	Lng   float64 `json:"lng"`
-}
-
-type Edge struct {
-	ID     string `json:"id"`
-	Source string `json:"source"`
-	Target string `json:"target"`
-}
-
-type Store struct {
-	mu    sync.RWMutex
-	nodes map[string]Node
-	edges map[string]Edge
-}
-
-func NewStore() *Store {
-	return &Store{
-		nodes: make(map[string]Node),
-		edges: make(map[string]Edge),
-	}
-}
 
 func newID() string {
 	b := make([]byte, 16)
@@ -60,104 +35,120 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	json.NewEncoder(w).Encode(data)
 }
 
-func (s *Store) handleGetNodes(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	nodes := make([]Node, 0, len(s.nodes))
-	for _, n := range s.nodes {
-		nodes = append(nodes, n)
-	}
-	writeJSON(w, http.StatusOK, nodes)
-}
-
-func (s *Store) handleCreateNode(w http.ResponseWriter, r *http.Request) {
-	var node Node
-	if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
-	}
-	node.ID = newID()
-	s.mu.Lock()
-	s.nodes[node.ID] = node
-	s.mu.Unlock()
-	writeJSON(w, http.StatusCreated, node)
-}
-
-func (s *Store) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	var node Node
-	if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
-	}
-	node.ID = id
-	s.mu.Lock()
-	if _, exists := s.nodes[id]; !exists {
-		s.mu.Unlock()
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-		return
-	}
-	s.nodes[id] = node
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, node)
-}
-
-func (s *Store) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.mu.Lock()
-	delete(s.nodes, id)
-	for eid, e := range s.edges {
-		if e.Source == id || e.Target == id {
-			delete(s.edges, eid)
+func handleGetNodes(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		nodes, err := db.ListNodes(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
 		}
+		writeJSON(w, http.StatusOK, nodes)
 	}
-	s.mu.Unlock()
-	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Store) handleGetEdges(w http.ResponseWriter, r *http.Request) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	edges := make([]Edge, 0, len(s.edges))
-	for _, e := range s.edges {
-		edges = append(edges, e)
+func handleCreateNode(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var node database.Node
+		if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+			return
+		}
+		node.ID = newID()
+		if err := db.CreateNode(r.Context(), &node); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, node)
 	}
-	writeJSON(w, http.StatusOK, edges)
 }
 
-func (s *Store) handleCreateEdge(w http.ResponseWriter, r *http.Request) {
-	var edge Edge
-	if err := json.NewDecoder(r.Body).Decode(&edge); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
+func handleUpdateNode(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		var node database.Node
+		if err := json.NewDecoder(r.Body).Decode(&node); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+			return
+		}
+		node.ID = id
+		if err := db.UpdateNode(r.Context(), id, &node); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, node)
 	}
-	edge.ID = newID()
-	s.mu.Lock()
-	s.edges[edge.ID] = edge
-	s.mu.Unlock()
-	writeJSON(w, http.StatusCreated, edge)
 }
 
-func (s *Store) handleDeleteEdge(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	s.mu.Lock()
-	delete(s.edges, id)
-	s.mu.Unlock()
-	w.WriteHeader(http.StatusNoContent)
+func handleDeleteNode(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := db.DeleteNode(r.Context(), id); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func handleGetEdges(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		edges, err := db.ListEdges(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, edges)
+	}
+}
+
+func handleCreateEdge(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var edge database.Edge
+		if err := json.NewDecoder(r.Body).Decode(&edge); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+			return
+		}
+		edge.ID = newID()
+		if err := db.CreateEdge(r.Context(), &edge); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, edge)
+	}
+}
+
+func handleDeleteEdge(db *database.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := db.DeleteEdge(r.Context(), id); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func main() {
-	store := NewStore()
+	db, err := database.NewDB()
+	if err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	defer db.Close()
+
+	if err := db.Init(); err != nil {
+		log.Fatalf("Failed to initialize database: %v", err)
+	}
+
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /api/nodes", store.handleGetNodes)
-	mux.HandleFunc("POST /api/nodes", store.handleCreateNode)
-	mux.HandleFunc("PUT /api/nodes/{id}", store.handleUpdateNode)
-	mux.HandleFunc("DELETE /api/nodes/{id}", store.handleDeleteNode)
+	mux.HandleFunc("GET /api/nodes", handleGetNodes(db))
+	mux.HandleFunc("POST /api/nodes", handleCreateNode(db))
+	mux.HandleFunc("PUT /api/nodes/{id}", handleUpdateNode(db))
+	mux.HandleFunc("DELETE /api/nodes/{id}", handleDeleteNode(db))
 
-	mux.HandleFunc("GET /api/edges", store.handleGetEdges)
-	mux.HandleFunc("POST /api/edges", store.handleCreateEdge)
-	mux.HandleFunc("DELETE /api/edges/{id}", store.handleDeleteEdge)
+	mux.HandleFunc("GET /api/edges", handleGetEdges(db))
+	mux.HandleFunc("POST /api/edges", handleCreateEdge(db))
+	mux.HandleFunc("DELETE /api/edges/{id}", handleDeleteEdge(db))
 
 	handler := cors(mux)
 	log.Println("API server listening on :3001")
